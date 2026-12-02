@@ -41,5 +41,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, () => {
-  console.log(`VOLT HARVEST at http://localhost:${port} (serving game/)`);
+  console.log(`EMBERFALL at http://localhost:${port} (serving game/)`);
 });

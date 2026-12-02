@@ -1,78 +1,82 @@
-// Keyboard + mouse input. Arrows/WASD fly, Space/Z fire, mouse steers and
-// clicks fire. Enter starts, R restarts after game over, P pauses, M mutes.
-// The returned object is the single input state world.js reads each frame.
+// Keyboard + mouse input for EMBERFALL. WASD or the arrow keys move the
+// Warden, the mouse aims the lantern, and holding Space, Z or the mouse
+// button fires ember bolts. Enter or a click confirms (start / restart),
+// R restarts at once, P pauses, M mutes. The game reads one plain object
+// per frame, so the world never touches the DOM itself.
+const MOVE_KEYS = {
+  ArrowUp: 'up', KeyW: 'up',
+  ArrowDown: 'down', KeyS: 'down',
+  ArrowLeft: 'left', KeyA: 'left',
+  ArrowRight: 'right', KeyD: 'right',
+};
+
 export function makeInput(canvas, hooks) {
-  const input = {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    fire: false,
-    mouseX: 640,
-    mouseY: 360,
-    mouseActive: false,
-    mouseDown: false,
+  const state = {
+    up: false, down: false, left: false, right: false,
+    fire: false, mouseDown: false, mouseActive: false,
+    mouseX: 640, mouseY: 360,
   };
 
-  const keyMap = {
-    ArrowUp: 'up', KeyW: 'up',
-    ArrowDown: 'down', KeyS: 'down',
-    ArrowLeft: 'left', KeyA: 'left',
-    ArrowRight: 'right', KeyD: 'right',
-    Space: 'fire', KeyZ: 'fire',
-  };
-
-  function canvasPos(e) {
+  function canvasPoint(event) {
     const rect = canvas.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / rect.width) * 1280,
-      y: ((e.clientY - rect.top) / rect.height) * 720,
+      x: (event.clientX - rect.left) * (canvas.width / rect.width),
+      y: (event.clientY - rect.top) * (canvas.height / rect.height),
     };
   }
 
-  window.addEventListener('keydown', (e) => {
-    const mapped = keyMap[e.code];
-    if (mapped) {
-      input[mapped] = true;
-      e.preventDefault();
+  window.addEventListener('keydown', (event) => {
+    const dir = MOVE_KEYS[event.code];
+    if (dir) {
+      state[dir] = true;
+      event.preventDefault();
       return;
     }
-    if (e.code === 'Enter') hooks.onConfirm();
-    else if (e.code === 'KeyR') hooks.onRestart();
-    else if (e.code === 'KeyP') hooks.onPause();
-    else if (e.code === 'KeyM') hooks.onMute();
+    if (event.code === 'Space' || event.code === 'KeyZ') {
+      state.fire = true;
+      event.preventDefault();
+      return;
+    }
+    if (event.repeat) return;
+    if (event.code === 'Enter') hooks.onConfirm();
+    else if (event.code === 'KeyR') hooks.onRestart();
+    else if (event.code === 'KeyP') hooks.onPause();
+    else if (event.code === 'KeyM') hooks.onMute();
   });
 
-  window.addEventListener('keyup', (e) => {
-    const mapped = keyMap[e.code];
-    if (mapped) input[mapped] = false;
+  window.addEventListener('keyup', (event) => {
+    const dir = MOVE_KEYS[event.code];
+    if (dir) state[dir] = false;
+    if (event.code === 'Space' || event.code === 'KeyZ') state.fire = false;
   });
 
-  canvas.addEventListener('mousemove', (e) => {
-    const p = canvasPos(e);
-    input.mouseX = p.x;
-    input.mouseY = p.y;
-    input.mouseActive = true;
+  canvas.addEventListener('mousemove', (event) => {
+    const p = canvasPoint(event);
+    state.mouseX = p.x;
+    state.mouseY = p.y;
+    state.mouseActive = true;
   });
 
-  canvas.addEventListener('mousedown', (e) => {
-    const p = canvasPos(e);
-    input.mouseX = p.x;
-    input.mouseY = p.y;
-    input.mouseActive = true;
-    input.mouseDown = true;
-    hooks.onConfirm();
+  canvas.addEventListener('mousedown', (event) => {
+    const p = canvasPoint(event);
+    state.mouseX = p.x;
+    state.mouseY = p.y;
+    state.mouseActive = true;
+    state.mouseDown = true;
+    if (event.button === 0) hooks.onConfirm();
   });
 
   window.addEventListener('mouseup', () => {
-    input.mouseDown = false;
+    state.mouseDown = false;
   });
 
-  // Keep keys from sticking when the window loses focus.
+  // A click anywhere on the page also counts as a confirm, so the title
+  // screen starts even when the pointer is off the canvas.
   window.addEventListener('blur', () => {
-    input.up = input.down = input.left = input.right = input.fire = false;
-    input.mouseDown = false;
+    state.up = state.down = state.left = state.right = false;
+    state.fire = false;
+    state.mouseDown = false;
   });
 
-  return input;
+  return state;
 }

@@ -1,295 +1,287 @@
-// Canvas-drawn sprites: every shape in the game is vector art drawn here, so
-// the game ships no image files at all. All coordinates are in world pixels;
-// the caller translates/rotates first where needed.
+// All the shapes EMBERFALL draws: the Warden and his lantern, the shades
+// (bodies for the light, eyes for the dark), embers, bolts, particles and
+// the cavern background. Canvas paths only — no image files, no network.
+import { KINDS } from './enemies.js';
+
 export const COLORS = {
-  bg: '#070418',
-  grid: '#141038',
-  drone: '#2affc4',
-  droneDark: '#0a8f6d',
-  bolt: '#ffe14d',
-  orb: '#ffd21f',
-  orbGlow: 'rgba(255,210,31,0.35)',
-  mite: '#ff2fd6',
-  miteEye: '#ffffff',
-  spinner: '#ff7a1a',
-  bulwark: '#b14dff',
-  coil: '#27e6ff',
-  coilGlow: 'rgba(39,230,255,0.30)',
-  text: '#f4f6ff',
-  dim: '#8f96c9',
+  text: '#ffe9c4',
+  dim: '#a89878',
+  ember: '#ffb347',
+  flame: '#ffd21f',
   danger: '#ff3b5c',
+  warden: '#ffe9a8',
+  cloak: '#7a5c2e',
+  light: '#ffcf6e',
+  mint: '#2affc4',
+  violet: '#c46bff',
 };
 
-export function drawBackground(ctx, w, h, t) {
-  ctx.fillStyle = COLORS.bg;
-  ctx.fillRect(0, 0, w, h);
-  // Faint perspective grid, slowly drifting downward.
-  ctx.strokeStyle = COLORS.grid;
-  ctx.lineWidth = 1;
-  const step = 64;
-  const off = (t * 12) % step;
+function circle(ctx, x, y, r) {
   ctx.beginPath();
-  for (let x = step; x < w; x += step) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// The cavern: a near-black gradient, faint far embers drifting up, and a
+// vignette that keeps the eye in the middle of the arena.
+export function drawBackground(ctx, w, h, t) {
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#0e0a1e');
+  g.addColorStop(0.55, '#0a0616');
+  g.addColorStop(1, '#06030d');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  // Soft warm pools on the cavern floor: faint amber blotches that only
+  // show where the lantern light falls, so the lit ground has texture.
+  for (let i = 0; i < 9; i++) {
+    const px = ((i * 389.7) % (w - 200)) + 100;
+    const py = 120 + ((i * 211.3) % (h - 240));
+    const pr = 90 + (i % 3) * 40;
+    const pool = ctx.createRadialGradient(px, py, 0, px, py, pr);
+    pool.addColorStop(0, 'rgba(120, 80, 30, 0.20)');
+    pool.addColorStop(1, 'rgba(120, 80, 30, 0)');
+    ctx.fillStyle = pool;
+    ctx.fillRect(px - pr, py - pr, pr * 2, pr * 2);
   }
-  for (let y = -step + off; y < h; y += step) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-  }
-  ctx.stroke();
-  // Static star specks (positions fixed by index, twinkle by time).
-  for (let i = 0; i < 90; i++) {
-    const sx = (i * 137.5) % w;
-    const sy = (i * 211.3) % h;
+  // Far embers: tiny warm specks rising slowly, seeded by index so they
+  // never jump between frames.
+  for (let i = 0; i < 46; i++) {
+    const sx = (i * 277.3) % w;
+    const sy = (h - ((i * 131.7 + t * (8 + (i % 5) * 3)) % (h + 40))) % (h + 40);
     const tw = 0.25 + 0.35 * Math.abs(Math.sin(t * 0.7 + i));
-    ctx.fillStyle = `rgba(180,200,255,${tw.toFixed(2)})`;
+    ctx.fillStyle = `rgba(255, 179, 71, ${tw.toFixed(3)})`;
     ctx.fillRect(sx, sy, 2, 2);
   }
+  // Faint stalactite teeth along the top and bottom edges.
+  ctx.fillStyle = '#120b24';
+  for (let i = 0; i < 22; i++) {
+    const x = i * 60 + 14;
+    const len = 14 + ((i * 37) % 26);
+    ctx.beginPath();
+    ctx.moveTo(x, 56);
+    ctx.lineTo(x + 16, 56);
+    ctx.lineTo(x + 8, 56 + len);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x + 30, h);
+    ctx.lineTo(x + 46, h);
+    ctx.lineTo(x + 38, h - len * 0.7);
+    ctx.closePath();
+    ctx.fill();
+  }
 }
 
-// The central charging coil: the pad where carried orbs are banked.
-export function drawCoil(ctx, x, y, r, t, hot) {
-  const pulse = 1 + 0.06 * Math.sin(t * 3);
+// The Warden: a small hooded figure, cloak pointing where he moves, lantern
+// swinging ahead of him in the aim direction, flame flickering.
+export function drawWarden(ctx, x, y, angle, invulnerable, t) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(pulse, pulse);
-  ctx.fillStyle = COLORS.coilGlow;
+  if (invulnerable > 0 && Math.floor(t * 10) % 2 === 0) ctx.globalAlpha = 0.45;
+  // Lantern glow behind the figure.
+  const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 60);
+  glow.addColorStop(0, 'rgba(255, 210, 31, 0.55)');
+  glow.addColorStop(1, 'rgba(255, 210, 31, 0)');
+  ctx.fillStyle = glow;
+  circle(ctx, 0, 0, 60);
+  // Cloak: a triangle rotated to the aim, hood a warm circle on top.
+  ctx.rotate(angle);
+  ctx.fillStyle = '#9a7a3c';
   ctx.beginPath();
-  ctx.arc(0, 0, r + 14, 0, Math.PI * 2);
+  ctx.moveTo(0, -18);
+  ctx.lineTo(12, 12);
+  ctx.lineTo(-12, 12);
+  ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = COLORS.coil;
-  ctx.lineWidth = 3;
+  ctx.fillStyle = '#241a10';
   ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.arc(0, -4, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = COLORS.warden;
+  ctx.beginPath();
+  ctx.arc(0, -5, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  // The lantern hangs ahead of the hood, flame dancing.
+  const flick = Math.sin(t * 17) * 1.2;
+  ctx.fillStyle = '#3a2a12';
+  ctx.fillRect(-2.5, -30, 5, 8);
+  ctx.fillStyle = COLORS.flame;
+  ctx.beginPath();
+  ctx.ellipse(0, -33 + flick * 0.4, 3.4, 5 + flick, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff6d8';
+  ctx.beginPath();
+  ctx.arc(0, -32, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// A small lantern icon for the lives row in the HUD.
+export function drawLanternIcon(ctx, x, y, s) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = COLORS.flame;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, s * 0.32, s * 0.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#3a2a12';
+  ctx.fillRect(-s * 0.34, -s * 0.62, s * 0.68, s * 0.2);
+  ctx.fillRect(-s * 0.34, s * 0.42, s * 0.68, s * 0.2);
+  ctx.strokeStyle = '#8a6a30';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.arc(0, 0, r - 12, 0, Math.PI * 2);
+  ctx.arc(0, -s * 0.55, s * 0.3, Math.PI, 0);
   ctx.stroke();
-  // Rotating arc segments.
-  ctx.lineWidth = 4;
-  for (let k = 0; k < 3; k++) {
-    const a0 = t * 1.4 + (k * Math.PI * 2) / 3;
-    ctx.beginPath();
-    ctx.arc(0, 0, r - 5, a0, a0 + 0.9);
-    ctx.stroke();
-  }
-  // Core bolt.
-  ctx.fillStyle = hot ? '#ffffff' : COLORS.coil;
-  ctx.beginPath();
-  ctx.moveTo(0, -16);
-  ctx.lineTo(6, 2);
-  ctx.lineTo(1, 2);
-  ctx.lineTo(8, 16);
-  ctx.lineTo(-2, 0);
-  ctx.lineTo(-7, 0);
-  ctx.closePath();
-  ctx.fill();
   ctx.restore();
 }
 
-// The player's harvest drone, nose pointing up (-y) before rotation.
-export function drawDrone(ctx, x, y, angle, invulnerable, t) {
+// A shade's body: a lumpy shadow blob, only really visible inside the light.
+// Drawn before the darkness overlay, so the dark swallows it outside.
+export function drawShadeBody(ctx, shade, t) {
+  const def = KINDS[shade.kind];
+  const wob = Math.sin(t * 3 + shade.seed) * 2;
   ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  if (invulnerable && Math.floor(t * 12) % 2 === 0) ctx.globalAlpha = 0.35;
-  // Thruster flame.
-  const flame = 10 + 6 * Math.abs(Math.sin(t * 20));
-  ctx.fillStyle = '#ff9a3d';
+  ctx.translate(shade.x, shade.y);
+  ctx.fillStyle = def.body;
   ctx.beginPath();
-  ctx.moveTo(-6, 14);
-  ctx.lineTo(0, 14 + flame);
-  ctx.lineTo(6, 14);
-  ctx.closePath();
-  ctx.fill();
-  // Hull: a swept dart.
-  ctx.fillStyle = COLORS.drone;
-  ctx.beginPath();
-  ctx.moveTo(0, -20);
-  ctx.lineTo(13, 12);
-  ctx.lineTo(6, 8);
-  ctx.lineTo(0, 12);
-  ctx.lineTo(-6, 8);
-  ctx.lineTo(-13, 12);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = COLORS.droneDark;
-  ctx.beginPath();
-  ctx.moveTo(0, -20);
-  ctx.lineTo(5, 8);
-  ctx.lineTo(-5, 8);
-  ctx.closePath();
-  ctx.fill();
-  // Cockpit.
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(0, -4, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-// A small drone icon for the lives counter in the HUD.
-export function drawDroneIcon(ctx, x, y, size) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.fillStyle = COLORS.drone;
-  ctx.beginPath();
-  ctx.moveTo(0, -size);
-  ctx.lineTo(size * 0.65, size * 0.6);
-  ctx.lineTo(0, size * 0.35);
-  ctx.lineTo(-size * 0.65, size * 0.6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-export function drawBolt(ctx, x, y, angle) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.fillStyle = COLORS.bolt;
-  ctx.beginPath();
-  ctx.moveTo(0, -9);
-  ctx.lineTo(3.5, 6);
-  ctx.lineTo(-3.5, 6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-// A volt orb: gold core with a pulsing halo.
-export function drawOrb(ctx, x, y, t, seed) {
-  const pulse = 1 + 0.15 * Math.sin(t * 5 + seed);
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.fillStyle = COLORS.orbGlow;
-  ctx.beginPath();
-  ctx.arc(0, 0, 13 * pulse, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = COLORS.orb;
-  ctx.beginPath();
-  ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#fff7c0';
-  ctx.beginPath();
-  ctx.arc(-1.5, -1.5, 2.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-// Enemy: a spark mite — magenta blob with two eyes, wobbling as it drifts.
-export function drawMite(ctx, x, y, r, t, seed) {
-  const wob = 1 + 0.08 * Math.sin(t * 6 + seed);
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(wob, 1 / wob);
-  ctx.fillStyle = COLORS.mite;
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fill();
-  // Spikes.
-  ctx.strokeStyle = COLORS.mite;
-  ctx.lineWidth = 3;
-  for (let k = 0; k < 6; k++) {
-    const a = (k * Math.PI) / 3 + seed;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * r * 0.8, Math.sin(a) * r * 0.8);
-    ctx.lineTo(Math.cos(a) * (r + 7), Math.sin(a) * (r + 7));
-    ctx.stroke();
-  }
-  ctx.fillStyle = COLORS.miteEye;
-  ctx.beginPath();
-  ctx.arc(-r * 0.35, -r * 0.25, r * 0.22, 0, Math.PI * 2);
-  ctx.arc(r * 0.35, -r * 0.25, r * 0.22, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#1a0016';
-  ctx.beginPath();
-  ctx.arc(-r * 0.35, -r * 0.25, r * 0.1, 0, Math.PI * 2);
-  ctx.arc(r * 0.35, -r * 0.25, r * 0.1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-// Enemy: a spinner — orange gear that rotates and fires nothing, but hurts.
-export function drawSpinner(ctx, x, y, r, t) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(t * 2.2);
-  ctx.fillStyle = COLORS.spinner;
-  ctx.beginPath();
-  for (let k = 0; k < 8; k++) {
-    const a = (k * Math.PI) / 4;
-    const a2 = a + Math.PI / 8;
-    ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    ctx.lineTo(Math.cos(a2) * r * 0.62, Math.sin(a2) * r * 0.62);
-  }
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#7a2d00';
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffd9b0';
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-// Enemy: a bulwark — big slow hexagon, many hit points, rich orb drop.
-export function drawBulwark(ctx, x, y, r, t, hp, maxHp) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(Math.sin(t * 0.5) * 0.15);
-  ctx.fillStyle = COLORS.bulwark;
-  ctx.beginPath();
-  for (let k = 0; k < 6; k++) {
-    const a = (k * Math.PI) / 3 + Math.PI / 6;
-    const px = Math.cos(a) * r;
-    const py = Math.sin(a) * r;
-    if (k === 0) ctx.moveTo(px, py);
+  for (let i = 0; i <= 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const rr = shade.r + Math.sin(a * 3 + shade.seed) * 3 + wob * 0.4;
+    const px = Math.cos(a) * rr;
+    const py = Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = '#e9c8ff';
-  ctx.lineWidth = 2;
+  // A faint rim so the body reads even at the light's edge.
+  ctx.strokeStyle = def.eye;
+  ctx.globalAlpha = 0.55;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
-  ctx.fillStyle = '#2a0033';
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `bold ${Math.round(r * 0.5)}px monospace`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(hp), 0, 1);
   ctx.restore();
-  // HP bar above the bulwark.
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  ctx.fillRect(x - r, y - r - 12, r * 2, 5);
-  ctx.fillStyle = COLORS.bulwark;
-  ctx.fillRect(x - r, y - r - 12, (r * 2 * hp) / maxHp, 5);
+  if (shade.flash > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = '#ffffff';
+    circle(ctx, shade.x, shade.y, shade.r + 3);
+    ctx.restore();
+  }
+  // A brute wears a cracked crown of horns; a spitter carries a dim sac.
+  if (shade.kind === 'brute') {
+    ctx.save();
+    ctx.translate(shade.x, shade.y);
+    ctx.fillStyle = def.eye;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * shade.r * 0.55, -shade.r * 0.6);
+      ctx.lineTo(side * shade.r * 1.05, -shade.r * 1.25);
+      ctx.lineTo(side * shade.r * 0.85, -shade.r * 0.4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 }
 
-// Expanding ring + fading dots for explosions and pickups.
-export function drawParticle(ctx, p) {
-  const life = p.life / p.maxLife;
+// A shade's eyes: two glowing dots that shine through the darkness. Drawn
+// AFTER the darkness overlay, so the dark is full of watching eyes. This is
+// the game's signature look — and the warning that something is out there.
+export function drawShadeEyes(ctx, shade, t) {
+  const def = KINDS[shade.kind];
+  const blink = Math.sin(t * 2.2 + shade.seed * 3) > 0.96 ? 0.25 : 1;
+  const spread = shade.r * 0.42;
+  const lift = -shade.r * 0.12;
   ctx.save();
-  ctx.globalAlpha = Math.max(0, life);
-  if (p.kind === 'ring') {
-    ctx.strokeStyle = p.color;
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(shade.x, shade.y + lift, 1, shade.x, shade.y + lift, shade.r * 1.1);
+  glow.addColorStop(0, def.eye);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.globalAlpha = 0.30 * blink;
+  ctx.fillStyle = glow;
+  circle(ctx, shade.x, shade.y + lift, shade.r * 1.1);
+  ctx.globalAlpha = 0.95 * blink;
+  ctx.fillStyle = def.eye;
+  circle(ctx, shade.x - spread, shade.y + lift, 2.6);
+  circle(ctx, shade.x + spread, shade.y + lift, 2.6);
+  ctx.fillStyle = '#ffffff';
+  circle(ctx, shade.x - spread, shade.y + lift, 1.1);
+  circle(ctx, shade.x + spread, shade.y + lift, 1.1);
+  ctx.restore();
+}
+
+// An ember: a warm diamond that pulses, with a soft halo.
+export function drawEmber(ctx, x, y, t, seed) {
+  const pulse = 1 + 0.18 * Math.sin(t * 5 + seed);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 16);
+  glow.addColorStop(0, 'rgba(255, 179, 71, 0.7)');
+  glow.addColorStop(1, 'rgba(255, 179, 71, 0)');
+  ctx.fillStyle = glow;
+  circle(ctx, 0, 0, 16);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = COLORS.ember;
+  const s = 6.5 * pulse;
+  ctx.fillRect(-s / 2, -s / 2, s, s);
+  ctx.fillStyle = '#fff3c4';
+  ctx.fillRect(-s / 4, -s / 4, s / 2, s / 2);
+  ctx.restore();
+}
+
+// An ember bolt: a short comet of flame along its flight angle.
+export function drawBolt(ctx, x, y, angle) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createLinearGradient(-14, 0, 8, 0);
+  g.addColorStop(0, 'rgba(255, 140, 40, 0)');
+  g.addColorStop(0.7, 'rgba(255, 210, 31, 0.9)');
+  g.addColorStop(1, 'rgba(255, 246, 216, 1)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(-3, 0, 12, 3.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// A shadow bolt: a violet-black orb with a sickly rim, spit by spitters.
+export function drawShadowBolt(ctx, x, y, t) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 1, x, y, 14);
+  g.addColorStop(0, 'rgba(196, 107, 255, 0.85)');
+  g.addColorStop(0.5, 'rgba(120, 40, 180, 0.45)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  circle(ctx, x, y, 14);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#1a0b26';
+  circle(ctx, x, y, 6 + Math.sin(t * 9) * 1);
+  ctx.fillStyle = COLORS.violet;
+  circle(ctx, x, y, 2.5);
+  ctx.restore();
+}
+
+// Explosion sparks and expanding rings.
+export function drawParticle(ctx, pt) {
+  const a = Math.max(0, pt.life / pt.maxLife);
+  ctx.save();
+  if (pt.kind === 'ring') {
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = pt.color;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size * (1.6 - life * 0.6), 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, pt.size + (1 - a) * 34, 0, Math.PI * 2);
     ctx.stroke();
   } else {
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, Math.max(0.5, p.size * life), 0, Math.PI * 2);
-    ctx.fill();
+    ctx.globalAlpha = a;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = pt.color;
+    circle(ctx, pt.x, pt.y, pt.size * a + 0.5);
   }
   ctx.restore();
 }

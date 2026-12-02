@@ -1,10 +1,19 @@
-// Game state and the per-frame update: movement, shooting, enemy AI,
-// collisions, orb carrying and banking, waves, lives and game over.
-// No drawing here — render.js owns the canvas.
-import { ARENA, KINDS, buildSpawnQueue, spawnEnemy, spawnSurgeMite, waveTotal } from './enemies.js';
+// Game state and the per-frame update for EMBERFALL: the Warden's movement
+// and fire, the lantern's fuel and light, shade AI, ember pickups, waves,
+// combo scoring, lives and game over. No drawing here — render.js owns the
+// canvas, sprites.js owns the shapes.
+import { ARENA, KINDS, buildSpawnQueue, spawnShade, splitShade, waveTotal } from './enemies.js';
 
-export const MAX_CARRY = 12;
 export const START_LIVES = 3;
+export const FUEL_MAX = 100;
+export const FUEL_START = 100;
+export const FUEL_RESPAWN = 70;
+export const FUEL_DRAIN = 1.5; // per second; doubled on a DARK TIDE wave
+export const SHOT_FUEL = 0.8; // every ember bolt burns a little lantern oil
+export const EMBER_FUEL = 14; // one ember buys back this much light
+export const COMBO_WINDOW = 2.5; // seconds to keep a kill streak alive
+export const LIGHT_BASE = 120;
+export const LIGHT_PER_FUEL = 1.5;
 
 export function createWorld(rng, audio) {
   return {
@@ -16,33 +25,49 @@ export function createWorld(rng, audio) {
     best: 0,
     lives: START_LIVES,
     wave: 1,
-    carry: 0,
-    banked: 0,
+    tide: false,
+    fuel: FUEL_START,
+    combo: 0,
+    comboTimer: 0,
     kills: 0,
+    embers: 0,
     spawned: 0,
     spawnQueue: [],
     spawnTimer: 0,
     waveBanner: 0,
     shake: 0,
     player: null,
-    bullets: [],
-    enemies: [],
-    orbs: [],
+    bolts: [],
+    shades: [],
+    shadowBolts: [],
+    emberDrops: [],
     particles: [],
     floats: [],
     message: '',
     messageTimer: 0,
+    fuelWarned: false,
   };
 }
 
-function resetPlayer(world) {
+// The lantern's light radius, with a candle flicker so the edge breathes.
+export function lightRadius(world) {
+  const t = world.time;
+  const flicker = 1 + 0.02 * Math.sin(t * 13) + 0.012 * Math.sin(t * 29 + 1.7);
+  return (LIGHT_BASE + world.fuel * LIGHT_PER_FUEL) * flicker;
+}
+
+// A kill's multiplier: the streak pays more the longer it runs.
+export function comboMultiplier(world) {
+  return 1 + Math.min(world.combo, 8) * 0.25;
+}
+
+function placeWarden(world) {
   world.player = {
-    x: ARENA.coilX,
-    y: ARENA.coilY + 170,
-    vx: 0,
-    vy: 0,
+    x: ARENA.w / 2,
+    y: ARENA.hud + (ARENA.h - ARENA.hud) / 2 + 40,
+    vx: 0, vy: 0,
     angle: -Math.PI / 2,
-    r: 15,
+    r: 14,
     fireTimer: 0,
     invulnerable: 2,
     thrust: 0,
@@ -55,46 +80,40 @@ export function startGame(world) {
   world.score = 0;
   world.lives = START_LIVES;
   world.wave = 1;
-  world.carry = 0;
-  world.banked = 0;
+  world.tide = false;
+  world.fuel = FUEL_START;
+  world.combo = 0;
+  world.comboTimer = 0;
   world.kills = 0;
-  world.bullets = [];
-  world.enemies = [];
-  world.orbs = [];
+  world.embers = 0;
+  world.bolts = [];
+  world.shades = [];
+  world.shadowBolts = [];
+  world.emberDrops = [];
   world.particles = [];
   world.floats = [];
   world.shake = 0;
-  resetPlayer(world);
+  world.fuelWarned = false;
+  placeWarden(world);
   beginWave(world, 1);
   world.audio.startMusic();
 }
 
 function beginWave(world, wave) {
   world.wave = wave;
+  world.tide = wave % 5 === 0;
   world.spawnQueue = buildSpawnQueue(world.rng, wave);
   world.spawned = 0;
-  world.spawnTimer = 0.4;
+  world.spawnTimer = 0.5;
   world.waveBanner = 2.2;
-  world.message = wave % 4 === 0 ? `WAVE ${wave} — SURGE RING!` : `WAVE ${wave}`;
+  world.message = world.tide ? `WAVE ${wave} — DARK TIDE!` : `WAVE ${wave}`;
   world.messageTimer = 2.2;
-  world.audio.waveHorn();
-}
-
-// Carrying orbs slows the drone and fattens its hitbox: risk for reward.
-export function carryPenalty(world) {
-  return 1 + world.carry * 0.045;
-}
-
-export function playerSpeed(world) {
-  return 300 / (1 + world.carry * 0.05);
-}
-
-export function playerRadius(world) {
-  return 15 + world.carry * 0.7;
+  if (world.tide) world.audio.tideHorn();
+  else world.audio.waveHorn();
 }
 
 function addFloat(world, x, y, text, color) {
-  world.floats.push({ x, y, text, color, life: 1.1, maxLife: 1.1 });
+  world.floats.push({ x, y, text, color, life: 1.2, maxLife: 1.2 });
 }
 
 function burst(world, x, y, color, count, speed) {
@@ -111,11 +130,11 @@ function burst(world, x, y, color, count, speed) {
   world.particles.push({ kind: 'ring', x, y, vx: 0, vy: 0, size: 10, color, life: 0.45, maxLife: 0.45 });
 }
 
-function dropOrbs(world, x, y, count) {
+function dropEmbers(world, x, y, count) {
   for (let i = 0; i < count; i++) {
     const a = world.rng() * Math.PI * 2;
     const d = 14 + world.rng() * 30;
-    world.orbs.push({
+    world.emberDrops.push({
       x: Math.min(ARENA.w - 16, Math.max(16, x + Math.cos(a) * d)),
       y: Math.min(ARENA.h - 16, Math.max(ARENA.hud + 16, y + Math.sin(a) * d)),
       vx: Math.cos(a) * 40,
@@ -126,56 +145,80 @@ function dropOrbs(world, x, y, count) {
   }
 }
 
-function killEnemy(world, enemy, index) {
-  world.enemies.splice(index, 1);
+function awardKill(world, shade, index) {
+  world.shades.splice(index, 1);
   world.kills++;
-  world.score += enemy.score;
-  addFloat(world, enemy.x, enemy.y - 18, `+${enemy.score}`, '#ffe14d');
-  const color = enemy.kind === 'mite' ? '#ff2fd6' : enemy.kind === 'spinner' ? '#ff7a1a' : '#b14dff';
-  burst(world, enemy.x, enemy.y, color, enemy.kind === 'bulwark' ? 26 : 12, 180);
-  dropOrbs(world, enemy.x, enemy.y, enemy.orbs);
-  world.audio.explode();
-  world.shake = Math.max(world.shake, enemy.kind === 'bulwark' ? 0.35 : 0.15);
-}
-
-// Banking at the coil: each carried orb is worth 100 x wave, plus a bonus
-// when a big haul is banked at once.
-function bankOrbs(world) {
-  const n = world.carry;
-  if (n === 0) return;
-  const per = 100 * world.wave;
-  const bonus = n >= 6 ? 250 * world.wave : 0;
-  const gained = n * per + bonus;
+  // A kill at the rim of the light is a gamble that paid off: double points.
+  const p = world.player;
+  const d = p ? Math.hypot(shade.x - p.x, shade.y - p.y) : 0;
+  const edge = p && d > lightRadius(world) * 0.72;
+  world.combo++;
+  world.comboTimer = COMBO_WINDOW;
+  const gained = Math.round(shade.score * comboMultiplier(world) * (edge ? 2 : 1));
   world.score += gained;
-  world.banked += n;
-  world.carry = 0;
-  addFloat(world, ARENA.coilX, ARENA.coilY - 70, `BANKED +${gained}`, '#27e6ff');
-  if (bonus > 0) addFloat(world, ARENA.coilX, ARENA.coilY - 94, `HAUL BONUS +${bonus}`, '#ffd21f');
-  burst(world, ARENA.coilX, ARENA.coilY, '#27e6ff', 18, 220);
-  world.audio.bank(n);
+  addFloat(world, shade.x, shade.y - 18, edge ? `EDGE KILL +${gained}` : `+${gained}`, edge ? '#ffd21f' : '#ffe9a8');
+  const color = KINDS[shade.kind].eye;
+  burst(world, shade.x, shade.y, color, shade.kind === 'brute' ? 26 : 12, 180);
+  dropEmbers(world, shade.x, shade.y, shade.embers);
+  if (edge) world.audio.edgeKill();
+  else world.audio.kill(world.combo);
+  world.shake = Math.max(world.shake, shade.kind === 'brute' ? 0.35 : 0.15);
+  if (shade.kind === 'splitter') {
+    for (const child of splitShade(world.rng, shade)) world.shades.push(child);
+  }
 }
 
-function hurtPlayer(world) {
+// The lantern ran dry: the dark takes the Warden. Losing the last lantern
+// ends the game; otherwise the Warden relights with a fresh lamp.
+function loseToDarkness(world) {
+  world.lives--;
+  world.shake = 0.5;
+  burst(world, world.player.x, world.player.y, '#ff3b5c', 24, 260);
+  world.audio.hit();
+  world.fuelWarned = false;
+  if (world.lives <= 0) {
+    endGame(world, 'THE DARK TOOK YOU');
+    return;
+  }
+  world.fuel = FUEL_RESPAWN;
+  world.combo = 0;
+  // The relight blast scatters the shades crowding the Warden.
+  for (let i = world.shades.length - 1; i >= 0; i--) {
+    const s = world.shades[i];
+    if (Math.hypot(s.x - world.player.x, s.y - world.player.y) < 220) {
+      burst(world, s.x, s.y, '#ffd21f', 8, 160);
+      world.shades.splice(i, 1);
+    }
+  }
+  placeWarden(world);
+  addFloat(world, world.player.x, world.player.y - 40, 'RELIT!', '#ffd21f');
+}
+
+function hurtWarden(world, cause) {
   const p = world.player;
   if (!p || p.invulnerable > 0) return;
   world.lives--;
   world.shake = 0.5;
   burst(world, p.x, p.y, '#ff3b5c', 24, 260);
-  // Every carried orb scatters back onto the field.
-  dropOrbs(world, p.x, p.y, world.carry);
-  world.carry = 0;
+  dropEmbers(world, p.x, p.y, 3);
   world.audio.hit();
   if (world.lives <= 0) {
-    world.mode = 'gameover';
-    world.best = Math.max(world.best, world.score);
-    world.audio.stopMusic();
-    world.audio.gameOver();
+    endGame(world, cause);
     return;
   }
-  resetPlayer(world);
+  world.combo = 0;
+  placeWarden(world);
 }
 
-function steerPlayer(world, dt, input) {
+function endGame(world, cause) {
+  world.mode = 'gameover';
+  world.message = cause;
+  world.best = Math.max(world.best, world.score);
+  world.audio.stopMusic();
+  world.audio.gameOver();
+}
+
+function steerWarden(world, dt, input) {
   const p = world.player;
   let ax = 0;
   let ay = 0;
@@ -205,32 +248,31 @@ function steerPlayer(world, dt, input) {
   } else {
     p.thrust = 0;
   }
-  // Drag + speed cap (slower the more orbs are carried).
   p.vx *= Math.pow(0.12, dt);
   p.vy *= Math.pow(0.12, dt);
   const sp = Math.hypot(p.vx, p.vy);
-  const max = playerSpeed(world);
+  const max = 300;
   if (sp > max) {
     p.vx = (p.vx / sp) * max;
     p.vy = (p.vy / sp) * max;
   }
   p.x += p.vx * dt;
   p.y += p.vy * dt;
-  const r = playerRadius(world);
-  p.x = Math.min(ARENA.w - r, Math.max(r, p.x));
-  p.y = Math.min(ARENA.h - r, Math.max(ARENA.hud + r, p.y));
-  // Aim: the mouse aims the nose (twin-stick); without a mouse, face the
+  p.x = Math.min(ARENA.w - p.r, Math.max(p.r, p.x));
+  p.y = Math.min(ARENA.h - p.r, Math.max(ARENA.hud + p.r, p.y));
+  // Aim: the mouse aims the lantern (twin-stick); without a mouse, face the
   // direction of travel.
   if (input.mouseActive) p.angle = Math.atan2(input.mouseY - p.y, input.mouseX - p.x) + Math.PI / 2;
   else if (sp > 30) p.angle = Math.atan2(p.vy, p.vx) + Math.PI / 2;
   if (p.invulnerable > 0) p.invulnerable -= dt;
 
-  // Firing: hold Space / Z / mouse button.
+  // Firing: hold Space / Z / mouse button. Every bolt burns lantern oil.
   p.fireTimer -= dt;
-  if ((input.fire || input.mouseDown) && p.fireTimer <= 0) {
-    p.fireTimer = 0.16;
+  if ((input.fire || input.mouseDown) && p.fireTimer <= 0 && world.fuel > 0) {
+    p.fireTimer = 0.15;
+    world.fuel = Math.max(0, world.fuel - SHOT_FUEL);
     const a = p.angle - Math.PI / 2;
-    world.bullets.push({
+    world.bolts.push({
       x: p.x + Math.cos(a) * 20,
       y: p.y + Math.sin(a) * 20,
       vx: Math.cos(a) * 640 + p.vx * 0.4,
@@ -242,120 +284,173 @@ function steerPlayer(world, dt, input) {
   }
 }
 
-function updateBullets(world, dt) {
-  for (let i = world.bullets.length - 1; i >= 0; i--) {
-    const b = world.bullets[i];
+// The lantern burns down over time; a DARK TIDE wave burns it twice as fast.
+function burnFuel(world, dt) {
+  const rate = world.tide ? FUEL_DRAIN * 2 : FUEL_DRAIN;
+  world.fuel = Math.max(0, world.fuel - rate * dt);
+  if (world.fuel < 20 && !world.fuelWarned) {
+    world.fuelWarned = true;
+    world.audio.fuelLow();
+    addFloat(world, world.player.x, world.player.y - 44, 'LANTERN LOW!', '#ff9a3d');
+  }
+  if (world.fuel >= 20) world.fuelWarned = false;
+  if (world.fuel <= 0) loseToDarkness(world);
+}
+
+function updateBolts(world, dt) {
+  const p = world.player;
+  const reach = p ? lightRadius(world) : 0;
+  for (let i = world.bolts.length - 1; i >= 0; i--) {
+    const b = world.bolts[i];
     b.x += b.vx * dt;
     b.y += b.vy * dt;
     b.life -= dt;
-    if (b.life <= 0 || b.x < 0 || b.x > ARENA.w || b.y < ARENA.hud || b.y > ARENA.h) {
-      world.bullets.splice(i, 1);
+    // A bolt fizzles out the moment it leaves the lantern's light: the
+    // light is the Warden's only range.
+    const outOfLight = p && Math.hypot(b.x - p.x, b.y - p.y) > reach;
+    if (b.life <= 0 || outOfLight || b.x < 0 || b.x > ARENA.w || b.y < ARENA.hud || b.y > ARENA.h) {
+      if (outOfLight) burst(world, b.x, b.y, '#ffd21f', 3, 60);
+      world.bolts.splice(i, 1);
       continue;
     }
-    // Hit the first enemy the bolt touches.
-    for (let j = world.enemies.length - 1; j >= 0; j--) {
-      const e = world.enemies[j];
-      const dx = b.x - e.x;
-      const dy = b.y - e.y;
-      const rr = e.r + 6;
+    // Hit the first shade the bolt touches — but only a shade whose body
+    // has crossed into the light can be hurt.
+    for (let j = world.shades.length - 1; j >= 0; j--) {
+      const s = world.shades[j];
+      const inLight = p && Math.hypot(s.x - p.x, s.y - p.y) < reach + 10;
+      if (!inLight) continue;
+      const dx = b.x - s.x;
+      const dy = b.y - s.y;
+      const rr = s.r + 6;
       if (dx * dx + dy * dy < rr * rr) {
-        world.bullets.splice(i, 1);
-        e.hp--;
-        e.flash = 0.12;
+        world.bolts.splice(i, 1);
+        s.hp--;
+        s.flash = 0.12;
         burst(world, b.x, b.y, '#ffe14d', 4, 120);
-        if (e.hp <= 0) killEnemy(world, e, j);
+        if (s.hp <= 0) awardKill(world, s, j);
         break;
       }
     }
   }
 }
 
-function updateEnemies(world, dt) {
+function updateShades(world, dt) {
   const p = world.player;
-  for (const e of world.enemies) {
-    if (e.flash > 0) e.flash -= dt;
-    const dx = p.x - e.x;
-    const dy = p.y - e.y;
+  for (const s of world.shades) {
+    if (s.flash > 0) s.flash -= dt;
+    const dx = p.x - s.x;
+    const dy = p.y - s.y;
     const d = Math.hypot(dx, dy) || 1;
-    if (e.kind === 'spinner') {
-      // Orbit the player at a fixed radius, slowly closing in.
-      const want = Math.max(90, e.orbitR - world.time * 1.2);
-      const tang = Math.atan2(dy, dx) + Math.PI / 2;
-      const radial = d - want;
-      e.vx += (Math.cos(tang) * e.orbitDir * e.speed * 0.9 - (dx / d) * radial * 1.4) * dt * 3;
-      e.vy += (Math.sin(tang) * e.orbitDir * e.speed * 0.9 - (dy / d) * radial * 1.4) * dt * 3;
-    } else {
-      // Mites and bulwarks chase straight at the drone.
-      e.vx += (dx / d) * e.speed * 3 * dt;
-      e.vy += (dy / d) * e.speed * 3 * dt;
+    s.wobble += dt * 2;
+    // A wobble across the chase line keeps the swarm from stacking into a
+    // single file.
+    const wx = Math.cos(s.wobble) * 0.35;
+    const wy = Math.sin(s.wobble) * 0.35;
+    let tx = dx / d;
+    let ty = dy / d;
+    if (s.kind === 'spitter') {
+      // Spitters hold off at range and spit shadow bolts — but their
+      // holding ring shrinks, so sooner or later they must enter the light.
+      s.holdRange = Math.max(120, s.holdRange - 8 * dt);
+      if (d > s.holdRange) {
+        // Close in.
+      } else {
+        tx = -dx / d + wx;
+        ty = -dy / d + wy;
+      }
+      s.spitTimer -= dt;
+      if (s.spitTimer <= 0 && d < 560) {
+        s.spitTimer = 2.2;
+        world.shadowBolts.push({
+          x: s.x, y: s.y,
+          vx: (dx / d) * 190, vy: (dy / d) * 190,
+          life: 4,
+        });
+        world.audio.shoot();
+      }
     }
-    e.vx *= Math.pow(0.4, dt);
-    e.vy *= Math.pow(0.4, dt);
-    const sp = Math.hypot(e.vx, e.vy);
-    if (sp > e.speed) {
-      e.vx = (e.vx / sp) * e.speed;
-      e.vy = (e.vy / sp) * e.speed;
+    const mx = tx + wx * 0.5;
+    const my = ty + wy * 0.5;
+    const ml = Math.hypot(mx, my) || 1;
+    s.vx += (mx / ml) * s.speed * 3 * dt;
+    s.vy += (my / ml) * s.speed * 3 * dt;
+    s.vx *= Math.pow(0.4, dt);
+    s.vy *= Math.pow(0.4, dt);
+    const sp = Math.hypot(s.vx, s.vy);
+    if (sp > s.speed) {
+      s.vx = (s.vx / sp) * s.speed;
+      s.vy = (s.vy / sp) * s.speed;
     }
-    e.x += e.vx * dt;
-    e.y += e.vy * dt;
-    e.x = Math.min(ARENA.w - e.r, Math.max(e.r, e.x));
-    e.y = Math.min(ARENA.h - e.r, Math.max(ARENA.hud + e.r, e.y));
-    // Touching the drone hurts.
-    const pr = playerRadius(world);
-    const pdx = p.x - e.x;
-    const pdy = p.y - e.y;
-    const rr = e.r * 0.85 + pr * 0.85;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.x = Math.min(ARENA.w - s.r, Math.max(s.r, s.x));
+    s.y = Math.min(ARENA.h - s.r, Math.max(ARENA.hud + s.r, s.y));
+    // Touching the Warden hurts — and the shade that scored the hit burns
+    // away with it, so the death always has a visible cause.
+    const pdx = p.x - s.x;
+    const pdy = p.y - s.y;
+    const rr = s.r * 0.85 + p.r * 0.85;
     if (pdx * pdx + pdy * pdy < rr * rr) {
-      hurtPlayer(world);
+      hurtWarden(world, 'A SHADE TOOK YOU');
       if (world.mode !== 'playing') return;
-      // The enemy that scored the hit is destroyed too.
-      const idx = world.enemies.indexOf(e);
-      if (idx >= 0) killEnemy(world, e, idx);
+      const idx = world.shades.indexOf(s);
+      if (idx >= 0) awardKill(world, s, idx);
       return;
     }
   }
 }
 
-function updateOrbs(world, dt) {
+function updateShadowBolts(world, dt) {
   const p = world.player;
-  for (let i = world.orbs.length - 1; i >= 0; i--) {
-    const o = world.orbs[i];
-    o.life -= dt;
-    if (o.life <= 0) {
-      world.orbs.splice(i, 1);
+  for (let i = world.shadowBolts.length - 1; i >= 0; i--) {
+    const b = world.shadowBolts[i];
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.life -= dt;
+    if (b.life <= 0 || b.x < 0 || b.x > ARENA.w || b.y < ARENA.hud || b.y > ARENA.h) {
+      world.shadowBolts.splice(i, 1);
       continue;
     }
-    // Drift, then magnet toward the drone when close.
-    const dx = p.x - o.x;
-    const dy = p.y - o.y;
-    const d = Math.hypot(dx, dy);
-    if (d < 130) {
-      o.vx += (dx / d) * 900 * dt;
-      o.vy += (dy / d) * 900 * dt;
-    }
-    o.vx *= Math.pow(0.2, dt);
-    o.vy *= Math.pow(0.2, dt);
-    o.x += o.vx * dt;
-    o.y += o.vy * dt;
-    const pr = playerRadius(world);
-    if (d < pr + 12) {
-      world.orbs.splice(i, 1);
-      if (world.carry < MAX_CARRY) {
-        world.carry++;
-        world.score += 10;
-        world.audio.pickup(world.carry);
-        addFloat(world, o.x, o.y - 14, '+10', '#ffd21f');
-      } else {
-        world.score += 25;
-        addFloat(world, o.x, o.y - 14, 'FULL +25', '#ffd21f');
-      }
+    const dx = p.x - b.x;
+    const dy = p.y - b.y;
+    const rr = p.r + 6;
+    if (dx * dx + dy * dy < rr * rr) {
+      world.shadowBolts.splice(i, 1);
+      hurtWarden(world, 'A SHADOW BOLT TOOK YOU');
+      return;
     }
   }
-  // Banking: the drone inside the coil cashes in everything it carries.
-  if (p) {
-    const dx = p.x - ARENA.coilX;
-    const dy = p.y - ARENA.coilY;
-    if (Math.hypot(dx, dy) < ARENA.coilR + 6) bankOrbs(world);
+}
+
+function updateEmbers(world, dt) {
+  const p = world.player;
+  for (let i = world.emberDrops.length - 1; i >= 0; i--) {
+    const e = world.emberDrops[i];
+    e.life -= dt;
+    if (e.life <= 0) {
+      world.emberDrops.splice(i, 1);
+      continue;
+    }
+    // Drift, then magnet toward the Warden when close.
+    const dx = p.x - e.x;
+    const dy = p.y - e.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 130) {
+      e.vx += (dx / d) * 900 * dt;
+      e.vy += (dy / d) * 900 * dt;
+    }
+    e.vx *= Math.pow(0.2, dt);
+    e.vy *= Math.pow(0.2, dt);
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    if (d < p.r + 12) {
+      world.emberDrops.splice(i, 1);
+      world.fuel = Math.min(FUEL_MAX, world.fuel + EMBER_FUEL);
+      world.embers++;
+      world.score += 10;
+      world.audio.pickup(world.combo);
+      addFloat(world, e.x, e.y - 14, '+10  +LIGHT', '#ffd21f');
+    }
   }
 }
 
@@ -364,12 +459,7 @@ function updateSpawning(world, dt) {
   world.spawnTimer -= dt;
   if (world.spawnTimer > 0) return;
   const kind = world.spawnQueue.shift();
-  if (kind === 'surge-mite') {
-    const idx = world.spawned % 8;
-    world.enemies.push(spawnSurgeMite(world.rng, idx, world.wave));
-  } else {
-    world.enemies.push(spawnEnemy(world.rng, kind, world.wave));
-  }
+  world.shades.push(spawnShade(world.rng, kind, world.wave));
   world.spawned++;
   world.spawnTimer = Math.max(0.22, 0.85 - world.wave * 0.04);
 }
@@ -400,23 +490,31 @@ export function updateWorld(world, dt, input) {
   if (world.shake > 0) world.shake = Math.max(0, world.shake - dt * 1.4);
   if (world.waveBanner > 0) world.waveBanner -= dt;
   if (world.messageTimer > 0) world.messageTimer -= dt;
+  if (world.comboTimer > 0) {
+    world.comboTimer -= dt;
+    if (world.comboTimer <= 0) world.combo = 0;
+  }
   if (world.mode !== 'playing') {
     updateParticles(world, dt);
     return;
   }
-  steerPlayer(world, dt, input);
-  if (world.mode !== 'playing') return; // hurtPlayer may have ended the game
-  updateBullets(world, dt);
-  updateEnemies(world, dt);
+  steerWarden(world, dt, input);
+  if (world.mode !== 'playing') return; // hurtWarden may have ended the game
+  burnFuel(world, dt);
+  if (world.mode !== 'playing') return; // the dark may have taken the Warden
+  updateBolts(world, dt);
+  updateShades(world, dt);
   if (world.mode !== 'playing') return;
-  updateOrbs(world, dt);
+  updateShadowBolts(world, dt);
+  if (world.mode !== 'playing') return;
+  updateEmbers(world, dt);
   updateSpawning(world, dt);
   updateParticles(world, dt);
-  // Wave cleared: every spawned enemy is dead.
-  if (world.spawnQueue.length === 0 && world.enemies.length === 0) {
-    const bonus = 500 * world.wave;
+  // Wave cleared: every spawned shade is gone.
+  if (world.spawnQueue.length === 0 && world.shades.length === 0) {
+    const bonus = 400 * world.wave;
     world.score += bonus;
-    addFloat(world, ARENA.coilX, ARENA.coilY - 70, `WAVE CLEAR +${bonus}`, '#2affc4');
+    addFloat(world, ARENA.w / 2, 300, `WAVE CLEAR +${bonus}`, '#2affc4');
     world.mode = 'waveclear';
     world.waveBanner = 1.6;
     world.message = `WAVE ${world.wave} CLEAR!  +${bonus}`;

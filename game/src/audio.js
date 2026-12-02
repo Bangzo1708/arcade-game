@@ -1,103 +1,147 @@
-// All sound is synthesised with WebAudio: no audio files, no network.
-// One AudioContext, lazily created on the first user gesture (browsers block
-// audio before interaction). M toggles mute. Shot mode never starts audio.
+// Synthesized sound for EMBERFALL: every effect is a few WebAudio nodes,
+// no audio files. A low lantern hum runs under play; shots, kills, ember
+// pickups, the wave horn and the death sting are short envelopes on top.
+// AudioContext is created on first user gesture (unlock) so browsers allow it.
 export function makeAudio() {
   let ctx = null;
+  let master = null;
+  let hum = null;
+  let humGain = null;
   let muted = false;
-  let musicTimer = null;
-  let musicStep = 0;
+  let unlocked = false;
 
   function ensure() {
-    if (ctx) return ctx;
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    ctx = new AC();
-    return ctx;
-  }
-
-  function tone(freq, dur, type, vol, slideTo) {
-    if (muted) return;
-    const c = ensure();
-    if (!c) return;
-    const t0 = c.currentTime;
-    const osc = c.createOscillator();
-    const gain = c.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
-    gain.gain.setValueAtTime(vol, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(gain).connect(c.destination);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
-  }
-
-  function noise(dur, vol, lowpass) {
-    if (muted) return;
-    const c = ensure();
-    if (!c) return;
-    const t0 = c.currentTime;
-    const len = Math.max(1, Math.floor(c.sampleRate * dur));
-    const buf = c.createBuffer(1, len, c.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = c.createBufferSource();
-    src.buffer = buf;
-    const filter = c.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = lowpass;
-    const gain = c.createGain();
-    gain.gain.setValueAtTime(vol, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filter).connect(gain).connect(c.destination);
-    src.start(t0);
-  }
-
-  // A tiny bassline loop: A minor arpeggio, one note every 170 ms.
-  const bassNotes = [110, 0, 130.81, 0, 164.81, 0, 130.81, 0, 98, 0, 123.47, 0, 146.83, 0, 164.81, 196];
-  function startMusic() {
-    if (musicTimer || muted) return;
-    const c = ensure();
-    if (!c) return;
-    musicTimer = window.setInterval(() => {
-      if (muted) return;
-      const f = bassNotes[musicStep % bassNotes.length];
-      musicStep++;
-      if (f) tone(f, 0.16, 'triangle', 0.05);
-    }, 170);
-  }
-
-  function stopMusic() {
-    if (musicTimer) {
-      window.clearInterval(musicTimer);
-      musicTimer = null;
+    if (ctx) return true;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = muted ? 0 : 0.5;
+      master.connect(ctx.destination);
+      return true;
+    } catch {
+      return false;
     }
   }
 
+  // Browsers block audio until a gesture: call from a key or click handler.
+  function unlock() {
+    if (!ensure()) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    unlocked = true;
+  }
+
+  function tone(freq, dur, type, vol, slideTo) {
+    if (!unlocked || !ctx || muted) return;
+    try {
+      const t0 = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+      gain.gain.setValueAtTime(vol, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    } catch { /* sound is decoration; never break the game */ }
+  }
+
+  function noise(dur, vol, lowpass) {
+    if (!unlocked || !ctx || muted) return;
+    try {
+      const t0 = ctx.currentTime;
+      const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = lowpass;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(vol, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(master);
+      src.start(t0);
+    } catch { /* sound is decoration */ }
+  }
+
   return {
-    unlock() { ensure(); },
+    unlock,
     toggleMute() {
       muted = !muted;
-      if (muted) stopMusic();
+      if (master) master.gain.value = muted ? 0 : 0.5;
       return muted;
     },
     get muted() { return muted; },
-    startMusic,
-    stopMusic,
-    shoot() { tone(880, 0.07, 'square', 0.05, 220); },
-    hit() { noise(0.18, 0.16, 900); tone(160, 0.18, 'sawtooth', 0.1, 40); },
-    explode() { noise(0.3, 0.2, 1400); tone(320, 0.25, 'sawtooth', 0.08, 50); },
-    pickup(step) { tone(520 + step * 60, 0.09, 'sine', 0.09, 900 + step * 60); },
-    bank(count) {
-      const base = 523.25;
-      for (let i = 0; i < Math.min(count, 8); i++) {
-        window.setTimeout(() => tone(base * Math.pow(2, i / 12) * (i % 2 ? 1.5 : 1), 0.12, 'sine', 0.1), i * 55);
-      }
+
+    // The lantern's low hum: two detuned sines, started once per game.
+    startMusic() {
+      if (!ensure() || hum) return;
+      try {
+        humGain = ctx.createGain();
+        humGain.gain.value = 0.05;
+        humGain.connect(master);
+        hum = [];
+        for (const f of [55, 55.7, 110.3]) {
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.value = f;
+          osc.connect(humGain);
+          osc.start();
+          hum.push(osc);
+        }
+      } catch { hum = null; }
     },
-    waveHorn() { tone(220, 0.4, 'sawtooth', 0.08, 440); tone(330, 0.4, 'sawtooth', 0.06, 660); },
+    stopMusic() {
+      if (!hum) return;
+      try {
+        for (const osc of hum) osc.stop();
+        humGain.disconnect();
+      } catch { /* already stopped */ }
+      hum = null;
+      humGain = null;
+    },
+
+    shoot() { tone(920, 0.09, 'square', 0.10, 320); },
+    kill(combo) {
+      noise(0.16, 0.20, 2400);
+      tone(520 + Math.min(combo, 8) * 45, 0.14, 'triangle', 0.16, 780);
+    },
+    pickup(combo) {
+      // The pickup pling climbs with the combo, so a hot streak sounds hot.
+      const base = 660 + Math.min(combo, 8) * 40;
+      tone(base, 0.10, 'sine', 0.14);
+      tone(base * 1.5, 0.12, 'sine', 0.10);
+    },
+    edgeKill() {
+      tone(1240, 0.10, 'sine', 0.14, 1860);
+      tone(1860, 0.16, 'sine', 0.10, 2480);
+    },
+    hit() {
+      noise(0.3, 0.28, 900);
+      tone(160, 0.35, 'sawtooth', 0.20, 50);
+    },
+    fuelLow() { tone(220, 0.12, 'square', 0.08, 180); },
+    waveHorn() {
+      tone(196, 0.28, 'triangle', 0.16);
+      setTimeout(() => tone(294, 0.34, 'triangle', 0.16), 140);
+    },
+    tideHorn() {
+      tone(147, 0.3, 'sawtooth', 0.14, 110);
+      setTimeout(() => tone(110, 0.5, 'sawtooth', 0.14, 73), 180);
+    },
     gameOver() {
-      const seq = [392, 311, 262, 196];
-      seq.forEach((f, i) => window.setTimeout(() => tone(f, 0.35, 'triangle', 0.12), i * 220));
+      tone(392, 0.4, 'triangle', 0.16, 370);
+      setTimeout(() => tone(311, 0.4, 'triangle', 0.16, 294), 260);
+      setTimeout(() => tone(233, 0.8, 'triangle', 0.16, 196), 520);
     },
   };
 }

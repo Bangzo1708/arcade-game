@@ -1,4 +1,4 @@
-// VOLT HARVEST — the hand-in program (Node 22, standard library only).
+// EMBERFALL — the hand-in program (Node 22, standard library only).
 //
 // It copies this repository's game/ and screenshots/ into the hand-in
 // directory (/output in the grader, MAKEFUN_OUTPUT_DIR anywhere else) and
@@ -37,45 +37,44 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-interface CopiedFile {
+interface HandedFile {
   rel: string;
   bytes: number;
 }
 
-// Copy one directory tree into another, file by file, and remember what was
-// copied. Symlinks and special files are refused: game/ holds plain files.
-function copyTree(srcDir: string, dstDir: string, relBase: string): CopiedFile[] {
-  const copied: CopiedFile[] = [];
+// Walk one directory tree into another, file by file, and remember what
+// landed. Symlinks and special files are refused: game/ holds plain files.
+function handInTree(srcDir: string, dstDir: string, relBase: string, out: HandedFile[]): void {
   mkdirSync(dstDir, { recursive: true });
-  const entries = readdirSync(srcDir, { withFileTypes: true });
-  for (const entry of entries) {
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     const src = join(srcDir, entry.name);
     const dst = join(dstDir, entry.name);
     const rel = relBase === '' ? entry.name : `${relBase}/${entry.name}`;
     const st = lstatSync(src);
     if (st.isDirectory()) {
-      copied.push(...copyTree(src, dst, rel));
+      handInTree(src, dst, rel, out);
     } else if (st.isFile()) {
       copyFileSync(src, dst);
-      copied.push({ rel, bytes: st.size });
+      out.push({ rel, bytes: st.size });
     } else {
       throw new Error(`refusing ${rel}: not a plain file or directory`);
     }
   }
-  return copied;
 }
 
 // A plain-language report of every cap the hand-in would break, so a local
 // run shows all of them at once instead of buildDossier stopping at the first.
-function listViolations(gameFiles: CopiedFile[], shotFiles: CopiedFile[]): string[] {
+function findBreaks(gameFiles: HandedFile[], shotFiles: HandedFile[]): string[] {
   const problems: string[] = [];
   const fmt = (n: number) => n.toLocaleString('en-US');
-  if (gameFiles.length > (caps.game_max_files ?? 993)) {
-    problems.push(`game/ holds ${fmt(gameFiles.length)} files (max ${fmt(caps.game_max_files ?? 993)})`);
+  const gameCap = caps.game_max_files ?? 993;
+  if (gameFiles.length > gameCap) {
+    problems.push(`game/ holds ${fmt(gameFiles.length)} files (max ${fmt(gameCap)})`);
   }
   const gameBytes = gameFiles.reduce((sum, f) => sum + f.bytes, 0);
-  if (gameBytes > (caps.game_max_bytes ?? 50331648)) {
-    problems.push(`game/ comes to ${fmt(gameBytes)} bytes (max ${fmt(caps.game_max_bytes ?? 50331648)})`);
+  const bytesCap = caps.game_max_bytes ?? 50331648;
+  if (gameBytes > bytesCap) {
+    problems.push(`game/ comes to ${fmt(gameBytes)} bytes (max ${fmt(bytesCap)})`);
   }
   for (const f of gameFiles) {
     if (Buffer.byteLength(f.rel) > GAME_PATH_MAX_BYTES) {
@@ -89,7 +88,7 @@ function listViolations(gameFiles: CopiedFile[], shotFiles: CopiedFile[]): strin
   }
   if (shotFiles.length === 0) problems.push('screenshots/ holds no image');
   if (shotFiles.length > DOSSIER_MAX_IMAGES) {
-    problems.push(`screenshots/ holds ${shotFiles.length} files (max ${DOSSIER_MAX_IMAGES})`);
+    problems.push(`screenshots/ holds ${shotFiles.length} files (max ${fmt(DOSSIER_MAX_IMAGES)})`);
   }
   for (const f of shotFiles) {
     if (f.bytes > DOSSIER_MAX_BYTES) {
@@ -104,31 +103,31 @@ function listViolations(gameFiles: CopiedFile[], shotFiles: CopiedFile[]): strin
 }
 
 // Write the dossier, reporting every violation at once when it is refused.
-// Returns true when dossier.json was written.
-function writeDossier(gameFiles: CopiedFile[], shotFiles: CopiedFile[]): boolean {
+function handInDossier(gameFiles: HandedFile[], shotFiles: HandedFile[]): boolean {
   try {
     const dossier = buildDossier(outDir, caps);
     writeFileSync(join(outDir, 'dossier.json'), dossier);
     return true;
   } catch (err) {
     if (!(err instanceof DossierError)) throw err;
-    const problems = listViolations(gameFiles, shotFiles);
     console.error(`main.ts: no dossier.json written: ${err.message}`);
-    for (const p of problems) console.error(`  - ${p}`);
+    for (const p of findBreaks(gameFiles, shotFiles)) console.error(`  - ${p}`);
     return false;
   }
 }
 
 mkdirSync(outDir, { recursive: true });
-const gameFiles = copyTree(join(repoRoot, 'game'), join(outDir, 'game'), '');
-const shotFiles = copyTree(join(repoRoot, 'screenshots'), join(outDir, 'screenshots'), '');
+const gameFiles: HandedFile[] = [];
+handInTree(join(repoRoot, 'game'), join(outDir, 'game'), '', gameFiles);
+const shotFiles: HandedFile[] = [];
+handInTree(join(repoRoot, 'screenshots'), join(outDir, 'screenshots'), '', shotFiles);
 
-if (!writeDossier(gameFiles, shotFiles)) {
+if (!handInDossier(gameFiles, shotFiles)) {
   process.exitCode = 1;
 } else {
   const totalGameBytes = gameFiles.reduce((sum, f) => sum + f.bytes, 0);
   console.log(
-    `VOLT HARVEST handed in: ${gameFiles.length} game files (${totalGameBytes.toLocaleString('en-US')} bytes), ` +
+    `EMBERFALL handed in: ${gameFiles.length} game files (${totalGameBytes.toLocaleString('en-US')} bytes), ` +
     `${shotFiles.length} screenshots, dossier.json written to ${join(outDir, 'dossier.json')}`,
   );
 }

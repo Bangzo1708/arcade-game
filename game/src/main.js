@@ -1,5 +1,8 @@
-// Boot and the main loop. Fits the 1280x720 arena to the window, wires
-// input to the world, and runs a fixed-timestep update with requestAnimationFrame.
+// Boot and the main loop for EMBERFALL. Fits the 1280x720 cavern to the
+// window, wires input to the world, and runs a fixed-timestep update with
+// requestAnimationFrame. With ?shot=<scene> in the URL it stages one fixed
+// scene, renders it once and freezes, so screenshots are real renders of
+// the game's own code.
 import { ARENA } from './enemies.js';
 import { makeAudio } from './audio.js';
 import { makeInput } from './input.js';
@@ -12,8 +15,8 @@ const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const query = new URLSearchParams(window.location.search);
 
-// Fixed seed: every run spawns the same waves, so replays match.
-const rng = makeRng(20261201);
+// Fixed seed: every run deals the same waves, so replays match.
+const rng = makeRng(20261202);
 const audio = makeAudio();
 const world = createWorld(rng, audio);
 world.paused = false;
@@ -22,7 +25,7 @@ world.paused = false;
 if (query.has('shot')) {
   const scene = stageShot(ctx, query);
   if (scene) {
-    document.title = `VOLT HARVEST — ${scene}`;
+    document.title = `EMBERFALL — ${scene}`;
   }
 } else {
   const input = makeInput(canvas, {
@@ -77,7 +80,7 @@ if (query.has('shot')) {
   requestAnimationFrame(frame);
 }
 
-// Keep the canvas exactly the arena size; CSS scales it to the window.
+// Keep the canvas exactly the cavern size; CSS scales it to the window.
 function fitCanvas() {
   const scale = Math.min(window.innerWidth / ARENA.w, window.innerHeight / ARENA.h);
   canvas.style.width = `${Math.floor(ARENA.w * scale)}px`;
